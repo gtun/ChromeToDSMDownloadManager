@@ -2,6 +2,8 @@
 
 A Chrome (Manifest V3) extension that adds **Send to Download Station** to the right-click menu. It creates a task in Synology Download Station, the same as **Create → Enter URL**.
 
+> **Use at your own risk.** This extension was written entirely by Claude (Anthropic's AI) via Claude Code, as a personal tool. It's shared as-is: no support, no issue tracker, and no promise of fixes or updates. Read the code before you give it your DSM password.
+
 Works on:
 
 - **Links**, including `magnet:`, `.torrent`, `ftp://` and `ed2k://` links
@@ -31,7 +33,7 @@ In DSM go to **Control Panel → User & Group → Create**:
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and select this folder. If the folder is in WSL, open it from Windows as
    `\\wsl$\<distro>\<path to this folder>`.
-3. The options page opens automatically. You can reopen it later by clicking the toolbar icon.
+3. The options page opens automatically. You can reopen it later by right-clicking the toolbar icon and choosing **Options**.
 
 ### 3. Configure
 
@@ -111,3 +113,7 @@ Requests use `credentials: 'omit'`, so they never touch any DSM login you have o
 - **"DSM has blocked this IP address"**: too many failed logins. If DSM is behind a reverse proxy, the auto-block sees the proxy's IP, not the PC's, so it can block everyone who uses that address. Unblock it in **Control Panel → Security → Protection → Allow/Block List**, and consider adding the proxy's IP to the allow list.
 - **Tasks stay on "Waiting" with an Unknown size**: on Download Station 4.x this happens when the account has no *default download folder*. The DS log (`/var/packages/DownloadStation/var/log/downloadstation.log`, root only) then shows `Failed to get default download destination of user [...]`. DS's UI makes each user choose one on first use, but an account that isn't allowed into DSM never sees that prompt. The extension now sets it automatically, to your destination folder, before the first download, and **Test connection** shows its current value. Delete any tasks that were already stuck and send them again.
 - **"The destination folder does not exist"** or **"cannot write to the destination folder"**: create the folder, or give the account Read/Write on that share.
+
+## Licence
+
+[MIT](LICENSE). Provided "as is", without warranty of any kind.
