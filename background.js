@@ -1,0 +1,208 @@
+import { addDownloads, DsmError, loadSettings, orderedFolders } from './dsm.js';
+import { initResolver, resolveInBrowser, ResolveError } from './resolver.js';
+import { armCapture, CAPTURE_SECONDS, disarmCapture, handleAlarm, isArmed, offerDownload } from './capture.js';
+import { extractUrls, isDownloadableUrl } from './urls.js';
+
+// Registered synchronously so no download event is missed when the worker wakes.
+initResolver(onUserDownload);
+
+const MENU_SEND = 'send-to-download-station';
+const MENU_CAPTURE = 'capture-next-download';
+const COMMAND_CAPTURE = 'capture-next-download';
+const ICON = 'icons/icon128.png';
+const OPEN_OPTIONS_PREFIX = 'open-options:';
+
+// Child menu IDs are "<parent>|<folder>".
+const SEP = '|';
+
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  rebuildMenus();
+  if (reason === chrome.runtime.OnInstalledReason.INSTALL) chrome.runtime.openOptionsPage();
+});
+chrome.runtime.onStartup.addListener(() => rebuildMenus());
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && ('folders' in changes || 'defaultFolder' in changes)) rebuildMenus();
+});
+
+let menuQueue = Promise.resolve();
+
+/** Rebuild the context menus from the folder list. Serialised so rebuilds can't interleave. */
+function rebuildMenus() {
+  menuQueue = menuQueue.then(buildMenus).catch((err) => console.error('Menu rebuild failed', err));
+  return menuQueue;
+}
+
+async function buildMenus() {
+  const folders = orderedFolders(await loadSettings());
+  await chrome.contextMenus.removeAll();
+  const create = (props) => new Promise((resolve) => {
+    chrome.contextMenus.create(props, () => {
+      if (chrome.runtime.lastError) console.warn('contextMenus.create', props.id, chrome.runtime.lastError.message);
+      resolve();
+    });
+  });
+  const menus = [
+    { id: MENU_SEND, title: 'Send to Download Station', contexts: ['link', 'selection', 'image', 'video', 'audio'] },
+    { id: MENU_CAPTURE, title: 'Send next download to Download Station', contexts: ['all'] },
+  ];
+  for (const m of menus) {
+    await create(m);
+    // With one folder (or none) there's nothing to choose: keep a single item.
+    if (folders.length <= 1) continue;
+    for (const [i, folder] of folders.entries()) {
+      await create({
+        id: `${m.id}${SEP}${folder}`,
+        parentId: m.id,
+        // "&" would be taken as a keyboard mnemonic.
+        title: `${folder.replaceAll('&', '&&')}${i === 0 ? '  (default)' : ''}`,
+        contexts: m.contexts,
+      });
+    }
+  }
+}
+
+// Toolbar icon toggles capture. Options: right-click the icon > Options.
+chrome.action.onClicked.addListener(() => toggleCapture());
+chrome.commands.onCommand.addListener((cmd) => {
+  if (cmd === COMMAND_CAPTURE) toggleCapture();
+});
+chrome.alarms.onAlarm.addListener((alarm) => handleAlarm(alarm));
+
+chrome.notifications.onClicked.addListener((id) => {
+  if (id.startsWith(OPEN_OPTIONS_PREFIX)) chrome.runtime.openOptionsPage();
+  chrome.notifications.clear(id);
+});
+
+chrome.contextMenus.onClicked.addListener((info) => {
+  const id = String(info.menuItemId);
+  const cut = id.indexOf(SEP);
+  const menu = cut < 0 ? id : id.slice(0, cut);
+  const folder = cut < 0 ? undefined : id.slice(cut + 1); // undefined = default folder
+  if (menu === MENU_SEND) handleSendClick(info, folder);
+  else if (menu === MENU_CAPTURE) startCapture(folder);
+});
+
+async function toggleCapture() {
+  if (await isArmed()) {
+    await disarmCapture();
+    notify('Capture cancelled', 'Downloads will go to Chrome as usual.');
+  } else {
+    await startCapture();
+  }
+}
+
+async function startCapture(folder) {
+  await armCapture(folder);
+  const where = folder ?? (await loadSettings()).defaultFolder;
+  notify('Waiting for a download',
+    `Click the site's download button within ${CAPTURE_SECONDS} s. That download goes to Download Station${where ? ` (${where})` : ''} instead of Chrome.`);
+}
+
+/** A download the user started in Chrome. Sent to Download Station if capture is armed. */
+async function onUserDownload(item) {
+  try {
+    const taken = await offerDownload(item);
+    if (!taken) return;
+    if (taken.error) {
+      notify("Can't send this download", `${shorten(taken.label, 60)}: ${taken.error}`);
+      return;
+    }
+    await sendAndReport([taken], taken.folder);
+  } catch (err) {
+    reportError(err);
+  }
+}
+
+/** Pick what to send: the link, then the media source, then any URLs in the selection. */
+function urlsFromClick(info) {
+  if (isDownloadableUrl(info.linkUrl)) return [info.linkUrl];
+  if (isDownloadableUrl(info.srcUrl)) return [info.srcUrl];
+  if (info.selectionText) return extractUrls(info.selectionText);
+  return [];
+}
+
+async function handleSendClick(info, folder) {
+  const urls = urlsFromClick(info);
+  if (urls.length === 0) {
+    const what = info.srcUrl?.startsWith('blob:') || info.srcUrl?.startsWith('data:')
+      ? "This media is generated by the page (blob:/data: URL), so there's no address to download from."
+      : 'No downloadable URL found here. If the site builds its download link when you click a button, use "Send next download to Download Station" (or the toolbar icon) first, then click the button.';
+    notify('Nothing to send', what);
+    return;
+  }
+
+  try {
+    const { resolveInBrowser: resolve } = await loadSettings();
+    const prepared = resolve
+      ? await Promise.all(urls.map(prepare))
+      : urls.map((uri) => ({ uri, label: uri }));
+    await sendAndReport(prepared, folder);
+  } catch (err) {
+    reportError(err);
+  }
+}
+
+/**
+ * Send prepared items ({ uri, label } or { label, error }) to Download Station,
+ * into `folder` (undefined = the default folder), and show one notification
+ * summarising the outcome.
+ */
+async function sendAndReport(prepared, folder) {
+  const toSend = prepared.filter((p) => !p.error);
+  const sent = toSend.length ? await addDownloads(toSend.map((p) => p.uri), folder) : [];
+  const where = folder ?? (await loadSettings()).defaultFolder;
+  let i = 0;
+  const results = prepared.map((p) => (p.error ? { ok: false, ...p } : { ...sent[i++], label: p.label }));
+
+  const ok = results.filter((r) => r.ok);
+  const failed = results.filter((r) => !r.ok);
+  if (failed.length === 0) {
+    notify(
+      `${ok.length === 1 ? 'Download started' : `${ok.length} downloads started`}${where ? ` → ${where}` : ''}`,
+      ok.map((r) => shorten(r.label, ok.length === 1 ? 120 : 60)).join('\n'),
+    );
+  } else {
+    const lines = failed.map((r) => `${shorten(r.label, 60)}: ${r.error}`);
+    if (ok.length) lines.unshift(`${ok.length} of ${results.length} added.`);
+    notify(failed.length === results.length ? 'Download not started' : 'Some downloads failed',
+      lines.join('\n'));
+  }
+}
+
+function reportError(err) {
+  const needsOptions = err instanceof DsmError && (err.kind === 'config' || err.kind === 'auth');
+  notify('Could not send to Download Station',
+    needsOptions ? `${err.message}\nClick to open the options.` : err.message,
+    needsOptions);
+  if (!(err instanceof DsmError)) console.error(err);
+}
+
+/**
+ * Follow the link in Chrome (with your logins) so Download Station gets the
+ * final, often pre-signed, URL instead of one that needs your browser session.
+ * Returns { uri, label } or { uri, label, error }.
+ */
+async function prepare(url) {
+  if (!/^https?:/i.test(url)) return { uri: url, label: url };
+  try {
+    const { finalUrl, filename } = await resolveInBrowser(url);
+    return { uri: finalUrl, label: filename || finalUrl };
+  } catch (err) {
+    if (err instanceof ResolveError && err.reason.startsWith('SERVER_')) {
+      return { uri: url, label: url, error: `Chrome couldn't open it: ${err.message}` };
+    }
+    // Timeout, network trouble, or Chrome refused to start the download:
+    // let Download Station try the original link itself.
+    console.warn('Could not resolve in Chrome, sending original URL', url, err);
+    return { uri: url, label: url };
+  }
+}
+
+function shorten(text, max = 120) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function notify(title, message, openOptions = false) {
+  const id = `${openOptions ? OPEN_OPTIONS_PREFIX : ''}${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  chrome.notifications.create(id, { type: 'basic', iconUrl: ICON, title, message, priority: 0 });
+}

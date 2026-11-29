@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Send to Download Station – Options</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon48.png" alt="" width="40" height="40">
+      <div>
+        <h1>Send to Download Station</h1>
+        <p class="sub">Right-click a link, image, video or selected URL and choose <b>Send to Download Station</b>.</p>
+      </div>
+    </header>
+
+    <form id="form" autocomplete="off" novalidate>
+      <fieldset>
+        <legend>DSM connection</legend>
+
+        <label for="baseUrl">DSM address</label>
+        <input id="baseUrl" name="baseUrl" type="text" spellcheck="false" placeholder="https://nas.example.com" required>
+        <p class="hint">Include the port if it isn't the default, e.g. <code>http://192.168.1.10:5000</code>.</p>
+
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" spellcheck="false" autocomplete="off" required>
+
+        <label for="password">Password</label>
+        <div class="pw">
+          <input id="password" name="password" type="password" autocomplete="new-password" required>
+          <button type="button" id="togglePw" class="ghost" aria-label="Show password">Show</button>
+        </div>
+        <p class="hint">Use a DSM account that has 2-factor sign-in turned off and only Download Station access.
+          The password is stored unencrypted in this Chrome profile's extension storage.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Downloads</legend>
+        <span class="label" id="foldersLabel">Destination folders</span>
+        <div id="folders" role="group" aria-labelledby="foldersLabel"></div>
+        <button type="button" id="addFolder" class="ghost small">+ Add folder</button>
+        <p class="hint">Shared folder, then sub-folders, with no <code>/volume1</code>, e.g. <code>downloads</code> or
+          <code>downloads/incoming</code>. Each folder must already exist, and the account needs write access to it.
+          The right-click menu lists every folder, default first. <b>Default</b> is used by the toolbar icon, the
+          keyboard shortcut, and when there's only one folder. With no folders, Download Station's own default is used.</p>
+
+        <label class="check">
+          <input id="resolveInBrowser" name="resolveInBrowser" type="checkbox">
+          Resolve links in Chrome first
+        </label>
+        <p class="hint">Opens the link in Chrome with your logins, follows any redirects, then sends the final URL.
+          This is needed for sites whose download links only work while you're logged in and redirect to a temporary
+          file URL. A download may flash briefly in Chrome's download list while this happens.</p>
+      </fieldset>
+
+      <div class="actions">
+        <button type="submit" id="save">Save</button>
+        <button type="button" id="test" class="secondary">Test connection</button>
+      </div>
+      <p id="status" role="status" aria-live="polite"></p>
+    </form>
+  </main>
+  <template id="folderRow">
+    <div class="folder">
+      <label class="def" title="Default folder"><input type="radio" name="defaultFolder"> Default</label>
+      <input type="text" class="path" spellcheck="false" placeholder="downloads/incoming" aria-label="Folder">
+      <button type="button" class="ghost remove" aria-label="Remove folder">Remove</button>
+    </div>
+  </template>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

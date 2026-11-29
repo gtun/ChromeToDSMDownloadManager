@@ -1,0 +1,16 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+
+# Packed extension builds and signing keys
+*.crx
+*.pem
+*.zip
+
+# Local secrets, should any ever be added
+.env
